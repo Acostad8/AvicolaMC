@@ -269,7 +269,7 @@ export default function ProduccionForm() {
     }
   }
 
-  const { register, handleSubmit, watch, reset, formState: { errors, isSubmitting } } = useForm({
+  const { register, handleSubmit, watch, reset, setValue, formState: { errors, isSubmitting } } = useForm({
     resolver: zodResolver(schema),
     defaultValues: { fecha: new Date().toISOString().slice(0, 10) },
   })
@@ -322,6 +322,12 @@ export default function ProduccionForm() {
     },
     enabled: !!perfil && !isEdit,
   })
+
+  // Auto-seleccionar si el encargado tiene un único galpón asignado
+  useEffect(() => {
+    if (isEdit || isAdmin || !galpones || galpones.length !== 1 || galponId) return
+    setValue('galpon_id', galpones[0].id, { shouldValidate: true })
+  }, [galpones, isEdit, isAdmin, galponId, setValue])
 
   /* ── Galpón del registro (edición) ── */
   const galponIdActual = isEdit ? registro?.galpon_id : galponId

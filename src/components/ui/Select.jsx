@@ -12,7 +12,7 @@ const Select = forwardRef(function Select({ label, error, options = [], placehol
       >
         {placeholder && <option value="">{placeholder}</option>}
         {options.map(opt => (
-          <option key={opt.value} value={opt.value}>{opt.label}</option>
+          <option key={opt.value} value={opt.value} disabled={opt.disabled}>{opt.label}</option>
         ))}
       </select>
       {error && <p className="error-msg">{error}</p>}

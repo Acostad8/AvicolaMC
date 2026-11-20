@@ -80,21 +80,37 @@ function RadioGalpon({ items, selected, onChange, emptyText }) {
             </div>
             <span className="text-sm italic text-stone-400 dark:text-stone-500">Sin asignar</span>
           </button>
-          {items.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onChange(item.id)}
-              className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-stone-50 dark:hover:bg-stone-800/60 ${selected === item.id ? 'bg-primary-50 dark:bg-primary-950/20' : ''}`}
-            >
-              <div className={`w-4 h-4 rounded-full flex items-center justify-center flex-shrink-0 border-2 transition-colors ${selected === item.id ? 'border-primary-500' : 'border-stone-300 dark:border-stone-600'}`}>
-                {selected === item.id && <div className="w-2 h-2 rounded-full bg-primary-500" />}
-              </div>
-              <span className={`text-sm ${selected === item.id ? 'text-primary-700 dark:text-primary-300 font-medium' : 'text-stone-700 dark:text-stone-300'}`}>
-                {item.nombre}
-              </span>
-            </button>
-          ))}
+          {items.map(item => {
+            const bloqueado = !!item.ocupadoPor
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={bloqueado}
+                onClick={() => !bloqueado && onChange(item.id)}
+                className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                  bloqueado
+                    ? 'opacity-60 cursor-not-allowed bg-stone-50 dark:bg-stone-800/30'
+                    : 'hover:bg-stone-50 dark:hover:bg-stone-800/60'
+                } ${selected === item.id ? 'bg-primary-50 dark:bg-primary-950/20' : ''}`}
+                title={bloqueado ? `Ya asignado a ${item.ocupadoPor}` : undefined}
+              >
+                <div className={`w-4 h-4 rounded-full flex items-center justify-center flex-shrink-0 border-2 transition-colors ${selected === item.id ? 'border-primary-500' : 'border-stone-300 dark:border-stone-600'}`}>
+                  {selected === item.id && <div className="w-2 h-2 rounded-full bg-primary-500" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className={`text-sm block truncate ${selected === item.id ? 'text-primary-700 dark:text-primary-300 font-medium' : bloqueado ? 'text-stone-400 dark:text-stone-500' : 'text-stone-700 dark:text-stone-300'}`}>
+                    {item.nombre}
+                  </span>
+                  {bloqueado && (
+                    <span className="text-xs text-amber-600 dark:text-amber-400 block truncate">
+                      Ya asignado a {item.ocupadoPor}
+                    </span>
+                  )}
+                </div>
+              </button>
+            )
+          })}
         </div>
       )}
     </div>
@@ -258,12 +274,31 @@ export default function UsuarioForm() {
     return existe ? 'Este correo ya está   en el sistema' : ''
   }, [emailValue, emailsExistentes, id])
 
-  /* ── Galpones ── */
+  /* ── Galpones (con nombre del encargado actual si lo tienen) ── */
   const { data: galpones } = useQuery({
-    queryKey: ['galpones-todos'],
+    queryKey: ['galpones-todos', id],
     queryFn: async () => {
-      const { data } = await supabase.from('galpones').select('id, nombre').in('estado', ['en_produccion', 'disponible']).order('nombre')
-      return data || []
+      const { data: gs } = await supabase.from('galpones')
+        .select('id, nombre, encargado_id')
+        .in('estado', ['en_produccion', 'disponible'])
+        .order('nombre')
+      const ocupados = (gs || []).map(g => g.encargado_id).filter(Boolean)
+      let encargadosMap = new Map()
+      if (ocupados.length) {
+        const { data: perfs } = await supabase.from('perfiles')
+          .select('id, nombre_completo')
+          .in('id', ocupados)
+        encargadosMap = new Map((perfs || []).map(p => [p.id, p.nombre_completo]))
+      }
+      return (gs || []).map(g => ({
+        id: g.id,
+        nombre: g.nombre,
+        encargado_id: g.encargado_id,
+        // Si el galpón tiene encargado distinto al usuario editado → bloqueado
+        ocupadoPor: g.encargado_id && g.encargado_id !== id
+          ? (encargadosMap.get(g.encargado_id) || 'otro encargado')
+          : null,
+      }))
     },
   })
 
@@ -302,6 +337,17 @@ export default function UsuarioForm() {
       const emailNorm = values.email.trim().toLowerCase()
       const conflicto = (emailsExistentes || []).find(p => p.email?.toLowerCase() === emailNorm && p.id !== id)
       if (conflicto) throw new Error('Este correo ya está registrado en el sistema')
+
+      // Re-chequeo contra DB: el galpón elegido no puede tener ya otro encargado
+      if (values.rol === 'encargado' && selectedGalpon) {
+        const { data: galponTarget } = await supabase.from('galpones')
+          .select('encargado_id, nombre')
+          .eq('id', selectedGalpon)
+          .single()
+        if (galponTarget?.encargado_id && galponTarget.encargado_id !== id) {
+          throw new Error(`El galpón "${galponTarget.nombre}" ya tiene un encargado asignado. Un galpón solo puede tener un encargado.`)
+        }
+      }
 
       if (isEdit) {
         if (id === currentUser?.id && values.estado === 'inactivo') throw new Error('No puedes desactivarte a ti mismo')
@@ -350,6 +396,9 @@ export default function UsuarioForm() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['usuarios'] })
       qc.invalidateQueries({ queryKey: ['galpones'] })
+      qc.invalidateQueries({ queryKey: ['galpones-todos'] })
+      qc.invalidateQueries({ queryKey: ['galpones-encargados-ocupados'] })
+      qc.invalidateQueries({ queryKey: ['galpon-encargado'] })
       toast.success(isEdit ? 'Usuario actualizado' : 'Usuario creado')
       navigate('/dashboard/usuarios')
     },

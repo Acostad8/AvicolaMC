@@ -168,6 +168,23 @@ export default function GalponForm() {
     },
   })
 
+  const { data: galponesOcupados } = useQuery({
+    queryKey: ['galpones-encargados-ocupados'],
+    queryFn: async () => {
+      const { data } = await supabase.from('galpones')
+        .select('id, nombre, encargado_id')
+        .not('encargado_id', 'is', null)
+      return data || []
+    },
+  })
+
+  // Map encargado_id -> nombre del galpón que ocupa (excluyendo el galpón actual en edición)
+  const encargadoOcupadoPor = new Map(
+    (galponesOcupados || [])
+      .filter(g => !isEdit || g.id !== id)
+      .map(g => [g.encargado_id, g.nombre])
+  )
+
   const { data: alimentos, error: alimentosError } = useQuery({
     queryKey: ['insumos-alimento'],
     queryFn: async () => {
@@ -248,6 +265,18 @@ export default function GalponForm() {
       if (tieneLoteActivo && Number(values.capacidad_maxima) < avesActivas)
         throw new Error(`La capacidad no puede ser menor a las ${avesActivas.toLocaleString('es-CO')} aves activas en el lote actual`)
 
+      // Re-chequeo contra DB: encargado no puede estar ya asignado a otro galpón
+      if (values.encargado_id) {
+        let q = supabase.from('galpones')
+          .select('id, nombre')
+          .eq('encargado_id', values.encargado_id)
+        if (isEdit) q = q.neq('id', id)
+        const { data: conflicto } = await q.maybeSingle()
+        if (conflicto) {
+          throw new Error(`Este encargado ya está asignado al galpón "${conflicto.nombre}". Un encargado solo puede tener un galpón.`)
+        }
+      }
+
       const payload = {
         ...values,
         encargado_id:       values.encargado_id || null,
@@ -266,6 +295,8 @@ export default function GalponForm() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['galpones'] })
       qc.invalidateQueries({ queryKey: ['galpon', id] })
+      qc.invalidateQueries({ queryKey: ['galpones-encargados-ocupados'] })
+      qc.invalidateQueries({ queryKey: ['usuario-galpon-ocupado'] })
       toast.success(isEdit ? 'Galpón actualizado correctamente' : 'Galpón creado correctamente')
       navigate(isEdit ? `/dashboard/galpones/${id}` : '/dashboard/galpones')
     },
@@ -404,11 +435,23 @@ export default function GalponForm() {
                 label="Encargado asignado"
                 options={[
                   { value: '', label: 'Sin asignar' },
-                  ...(encargados || []).map(e => ({ value: e.id, label: e.nombre_completo })),
+                  ...(encargados || []).map(e => {
+                    const ocupaGalpon = encargadoOcupadoPor.get(e.id)
+                    return {
+                      value: e.id,
+                      label: ocupaGalpon
+                        ? `${e.nombre_completo} — ya asignado a ${ocupaGalpon}`
+                        : e.nombre_completo,
+                      disabled: !!ocupaGalpon,
+                    }
+                  }),
                 ]}
                 error={errors.encargado_id?.message}
                 {...register('encargado_id')}
               />
+              <p className="text-xs text-stone-400 dark:text-stone-500 mt-1.5">
+                Cada encargado puede estar asignado a un solo galpón a la vez.
+              </p>
               {encargados?.length === 0 && (
                 <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl px-3 py-2">
                   No hay encargados activos registrados.
