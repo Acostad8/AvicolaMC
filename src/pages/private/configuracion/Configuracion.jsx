@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -9,10 +9,15 @@ import {
   Phone, Mail, MapPin, Hash, Info,
   Bell, BellOff, BellRing, Trash2,
   ShieldCheck, Package, Activity, CalendarClock, Scale,
+  Brain, Pencil, Plus, Power,
 } from 'lucide-react'
 import PageHeader from '../../../components/ui/PageHeader'
 import Button from '../../../components/ui/Button'
 import Input from '../../../components/ui/Input'
+import Textarea from '../../../components/ui/Textarea'
+import Modal from '../../../components/ui/Modal'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { supabase } from '../../../lib/supabase'
 import { useA11y } from '../../../context/AccessibilityContext'
 import { useConfig } from '../../../context/ConfigContext'
 import { useNotifications } from '../../../context/NotificationsContext'
@@ -26,6 +31,7 @@ const TABS = [
   { id: 'apariencia',     label: 'Apariencia',     icon: Palette },
   { id: 'notificaciones', label: 'Notificaciones', icon: Bell },
   { id: 'razas',          label: 'Razas',          icon: Bird },
+  { id: 'sbc',            label: 'Reglas SBC',     icon: Brain },
 ]
 
 /* ── Schema empresa ── */
@@ -690,6 +696,292 @@ function TabApariencia() {
 }
 
 /* ═══════════════════════════════════════════════
+   SECCIÓN: Reglas SBC
+═══════════════════════════════════════════════ */
+const OPS_SBC = ['>', '>=', '<', '<=', '=', '!=', 'in', 'not_in']
+
+function CondicionesEditor({ value, onChange }) {
+  const cond = Array.isArray(value) ? value : []
+  function updateAt(i, patch) {
+    const next = cond.map((c, idx) => idx === i ? { ...c, ...patch } : c)
+    onChange(next)
+  }
+  function addRow() {
+    onChange([...cond, { hecho: 'temp_max', op: '>', valor: 32 }])
+  }
+  function removeAt(i) {
+    onChange(cond.filter((_, idx) => idx !== i))
+  }
+  return (
+    <div className="space-y-2">
+      {cond.map((c, i) => (
+        <div key={i} className="grid grid-cols-12 gap-2 items-center">
+          <input
+            className="input-base col-span-5 text-xs"
+            placeholder="hecho (temp_max, signo, delta_postura_7d, ...)"
+            value={c.hecho || ''}
+            onChange={e => updateAt(i, { hecho: e.target.value })}
+          />
+          <select
+            className="input-base col-span-2 text-xs"
+            value={c.op || '>'}
+            onChange={e => updateAt(i, { op: e.target.value })}
+          >
+            {OPS_SBC.map(o => <option key={o} value={o}>{o}</option>)}
+          </select>
+          <input
+            className="input-base col-span-4 text-xs"
+            placeholder="valor"
+            value={c.valor ?? ''}
+            onChange={e => {
+              const raw = e.target.value
+              const asNum = Number(raw)
+              const valor = raw === '' ? '' : (raw === 'true' ? true : raw === 'false' ? false : Number.isFinite(asNum) && raw.trim() !== '' ? asNum : raw)
+              updateAt(i, { valor })
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => removeAt(i)}
+            className="col-span-1 inline-flex items-center justify-center p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg"
+            title="Quitar"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ))}
+      <Button type="button" variant="secondary" size="sm" icon={Plus} onClick={addRow}>
+        Añadir condición
+      </Button>
+      <p className="text-[11px] text-stone-400 dark:text-stone-500 italic">
+        Hechos frecuentes: temp_max, humedad_pct, delta_postura_7d, delta_consumo_7d, bajas_vs_media, signo (op <code>in</code>), sin_signos (op <code>=</code>).
+      </p>
+    </div>
+  )
+}
+
+function ReglaModal({ open, onClose, regla, onSubmit, saving }) {
+  const [codigo, setCodigo]   = useState('')
+  const [nombre, setNombre]   = useState('')
+  const [conclusion, setConc] = useState('')
+  const [recom, setRecom]     = useState('')
+  const [certeza, setCert]    = useState(0.6)
+  const [fuente, setFuente]   = useState('')
+  const [activa, setActiva]   = useState(true)
+  const [cond, setCond]       = useState([])
+
+  useEffect(() => {
+    if (!open) return
+    setCodigo(regla?.codigo || '')
+    setNombre(regla?.nombre || '')
+    setConc(regla?.conclusion || '')
+    setRecom(regla?.recomendacion || '')
+    setCert(regla?.certeza ?? 0.6)
+    setFuente(regla?.fuente || '')
+    setActiva(regla?.activa ?? true)
+    setCond(Array.isArray(regla?.condiciones) ? regla.condiciones : [])
+  }, [open, regla])
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={regla?.id ? 'Editar regla' : 'Nueva regla'}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancelar</Button>
+          <Button
+            onClick={() => onSubmit({
+              id: regla?.id,
+              codigo, nombre, conclusion, recomendacion: recom,
+              certeza: Number(certeza), fuente, activa, condiciones: cond,
+            })}
+            loading={saving}
+            disabled={!codigo || !nombre || !conclusion || !cond.length}
+          >
+            {regla?.id ? 'Guardar cambios' : 'Crear regla'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+        <div className="grid grid-cols-2 gap-3">
+          <Input label="Código" placeholder="R15_mi_regla" value={codigo} onChange={e => setCodigo(e.target.value)} />
+          <Input label="Nombre" placeholder="Sospecha de ..." value={nombre} onChange={e => setNombre(e.target.value)} />
+        </div>
+        <Textarea label="Conclusión" rows={2} value={conclusion} onChange={e => setConc(e.target.value)} />
+        <Textarea label="Recomendación" rows={2} value={recom} onChange={e => setRecom(e.target.value)} />
+        <div className="grid grid-cols-2 gap-3">
+          <Input label="Certeza (0–1)" type="number" step="0.05" min="0" max="1" value={certeza} onChange={e => setCert(e.target.value)} />
+          <Input label="Fuente" placeholder="Manual técnico / veterinario" value={fuente} onChange={e => setFuente(e.target.value)} />
+        </div>
+        <label className="flex items-center gap-2 text-sm text-stone-700 dark:text-stone-300">
+          <input type="checkbox" checked={activa} onChange={e => setActiva(e.target.checked)} /> Regla activa
+        </label>
+        <div>
+          <p className="text-xs font-semibold text-stone-600 dark:text-stone-300 mb-2">Condiciones (todas deben cumplirse)</p>
+          <CondicionesEditor value={cond} onChange={setCond} />
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function TabReglasSBC() {
+  const qc = useQueryClient()
+  const [modalOpen, setModalOpen] = useState(false)
+  const [reglaEdit, setReglaEdit] = useState(null)
+
+  const { data: reglas, isLoading } = useQuery({
+    queryKey: ['reglas-sbc'],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('reglas_conocimiento')
+        .select('*')
+        .order('codigo', { ascending: true })
+      if (error) throw error
+      return data || []
+    },
+  })
+
+  const saveRegla = useMutation({
+    mutationFn: async (r) => {
+      if (r.id) {
+        const { error } = await supabase.from('reglas_conocimiento').update({
+          codigo: r.codigo, nombre: r.nombre, condiciones: r.condiciones,
+          conclusion: r.conclusion, recomendacion: r.recomendacion || null,
+          certeza: r.certeza, fuente: r.fuente || null, activa: r.activa,
+        }).eq('id', r.id)
+        if (error) throw error
+      } else {
+        const { error } = await supabase.from('reglas_conocimiento').insert({
+          codigo: r.codigo, nombre: r.nombre, condiciones: r.condiciones,
+          conclusion: r.conclusion, recomendacion: r.recomendacion || null,
+          certeza: r.certeza, fuente: r.fuente || null, activa: r.activa,
+        })
+        if (error) throw error
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['reglas-sbc'] })
+      qc.invalidateQueries({ queryKey: ['sbc-diagnostico'] })
+      toast.success('Regla guardada')
+      setModalOpen(false)
+      setReglaEdit(null)
+    },
+    onError: e => toast.error(e.message || 'Error al guardar la regla'),
+  })
+
+  const toggleActiva = useMutation({
+    mutationFn: async ({ id, activa }) => {
+      const { error } = await supabase.from('reglas_conocimiento').update({ activa }).eq('id', id)
+      if (error) throw error
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['reglas-sbc'] })
+      qc.invalidateQueries({ queryKey: ['sbc-diagnostico'] })
+    },
+    onError: e => toast.error(e.message || 'Error'),
+  })
+
+  const deleteRegla = useMutation({
+    mutationFn: async (id) => {
+      const { error } = await supabase.from('reglas_conocimiento').delete().eq('id', id)
+      if (error) throw error
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['reglas-sbc'] })
+      qc.invalidateQueries({ queryKey: ['sbc-diagnostico'] })
+      toast.success('Regla eliminada')
+    },
+    onError: e => toast.error(e.message || 'Error al eliminar'),
+  })
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center gap-3 pb-4 border-b border-stone-100 dark:border-stone-800">
+        <div className="w-10 h-10 bg-gradient-to-br from-primary-400 to-primary-600 rounded-xl flex items-center justify-center shadow-sm">
+          <Brain className="h-5 w-5 text-white" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="font-semibold text-stone-800 dark:text-stone-100 text-sm">Reglas del Sistema Basado en Conocimiento</p>
+          <p className="text-xs text-stone-400 dark:text-stone-500">Condiciones + conclusión + certeza. Encadenamiento hacia adelante.</p>
+        </div>
+        <Button icon={Plus} onClick={() => { setReglaEdit(null); setModalOpen(true) }}>
+          Nueva regla
+        </Button>
+      </div>
+
+      {isLoading ? (
+        <p className="text-sm text-stone-500 dark:text-stone-400">Cargando reglas…</p>
+      ) : !reglas?.length ? (
+        <p className="text-sm text-stone-500 dark:text-stone-400">Sin reglas definidas.</p>
+      ) : (
+        <ul className="space-y-2">
+          {reglas.map(r => (
+            <li key={r.id} className="border border-stone-200 dark:border-stone-800 rounded-xl p-3">
+              <div className="flex items-start gap-3">
+                <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${r.activa ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' : 'bg-stone-100 dark:bg-stone-800 text-stone-400'}`}>
+                  <Brain className="h-4 w-4" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-sm text-stone-800 dark:text-stone-100">{r.codigo}</span>
+                    <span className="text-xs text-stone-500 dark:text-stone-400">·</span>
+                    <span className="text-sm text-stone-600 dark:text-stone-300">{r.nombre}</span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-400">CF {Number(r.certeza).toFixed(2)}</span>
+                    {!r.activa && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-500">Inactiva</span>}
+                  </div>
+                  <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">→ {r.conclusion}</p>
+                  {r.recomendacion && (
+                    <p className="text-[11px] italic text-stone-400 dark:text-stone-500 mt-1">{r.recomendacion}</p>
+                  )}
+                  <p className="text-[11px] text-stone-400 dark:text-stone-500 mt-1 font-mono">
+                    {Array.isArray(r.condiciones) ? r.condiciones.map(c => `${c.hecho} ${c.op} ${JSON.stringify(c.valor)}`).join(' ∧ ') : ''}
+                  </p>
+                  {r.fuente && <p className="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5">Fuente: {r.fuente}</p>}
+                </div>
+                <div className="flex gap-1 flex-shrink-0">
+                  <button
+                    onClick={() => toggleActiva.mutate({ id: r.id, activa: !r.activa })}
+                    className="p-1.5 rounded-lg text-stone-500 hover:text-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                    title={r.activa ? 'Desactivar' : 'Activar'}
+                  >
+                    <Power className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => { setReglaEdit(r); setModalOpen(true) }}
+                    className="p-1.5 rounded-lg text-stone-500 hover:text-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800 transition-colors"
+                    title="Editar"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => { if (confirm(`¿Eliminar la regla "${r.codigo}"?`)) deleteRegla.mutate(r.id) }}
+                    className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                    title="Eliminar"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <ReglaModal
+        open={modalOpen}
+        regla={reglaEdit}
+        onClose={() => { setModalOpen(false); setReglaEdit(null) }}
+        onSubmit={(r) => saveRegla.mutate(r)}
+        saving={saveRegla.isPending}
+      />
+    </div>
+  )
+}
+
+/* ═══════════════════════════════════════════════
    PÁGINA PRINCIPAL
 ═══════════════════════════════════════════════ */
 export default function Configuracion() {
@@ -749,6 +1041,7 @@ export default function Configuracion() {
             <RazasList embedded />
           </div>
         )}
+        {activeTab === 'sbc'            && <TabReglasSBC />}
       </div>
 
       {/* Nota localStorage */}

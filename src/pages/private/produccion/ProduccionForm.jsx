@@ -12,6 +12,8 @@ import { useAuth } from '../../../context/AuthContext'
 import { calcPostura } from '../../../lib/utils'
 import { useConfig } from '../../../context/ConfigContext'
 import { useAlertasUmbrales } from '../../../hooks/useAlertasUmbrales'
+import { useAnomalias } from '../../../hooks/useAnomalias'
+import { zRobusto, medianaArr, PISO_MAD_POSTURA, PISO_MAD_CONSUMO_FRAC, UMBRAL_Z } from '../../../lib/anomalias'
 import Input from '../../../components/ui/Input'
 import Select from '../../../components/ui/Select'
 import Textarea from '../../../components/ui/Textarea'
@@ -36,6 +38,73 @@ const schema = z.object({
 function msDesdeCreacion(created_at) {
   if (!created_at) return 0
   return Date.now() - new Date(created_at).getTime()
+}
+
+/**
+ * Detecta valores sospechosos antes de guardar: |z| > 3.5 (ventana ~14) o
+ * valor < 50 % de la mediana de los 30 previos (regla experta de error de registro).
+ */
+function detectarValoresSospechosos({ postura, consumo, serieReciente }) {
+  const razones = []
+  const serie = serieReciente || []
+  if (!serie.length) return razones
+
+  // Postura: % postura a partir del campo persistido
+  const posturas = serie.map(r => Number(r.porcentaje_postura)).filter(v => Number.isFinite(v) && v > 0)
+  if (posturas.length >= 7 && Number.isFinite(postura) && postura > 0) {
+    const m = medianaArr(posturas)
+    if (m > 0 && postura < 0.5 * m) {
+      razones.push({
+        campo: 'Postura',
+        valor: `${postura.toFixed(1)}%`,
+        mediana: `${m.toFixed(1)}%`,
+        regla: 'valor < 50 % de la mediana de los últimos 30 registros',
+      })
+    }
+    const z = zRobusto(postura, posturas.slice(0, 14), { pisoMad: PISO_MAD_POSTURA })
+    if (z != null && z < -UMBRAL_Z) {
+      razones.push({
+        campo: 'Postura',
+        valor: `${postura.toFixed(1)}%`,
+        mediana: `${m.toFixed(1)}%`,
+        regla: `z robusto = ${z.toFixed(2)} (umbral −${UMBRAL_Z})`,
+      })
+    }
+  }
+
+  // Consumo/ave: usar consumo/ave = kg / aves_actuales de cada registro
+  const consumosAve = serie
+    .map(r => {
+      const aves = r.lote?.cantidad_aves_actuales
+      const kg   = Number(r.consumo_alimento_kg)
+      return aves > 0 && kg > 0 ? kg / aves : null
+    })
+    .filter(v => v != null && Number.isFinite(v))
+  const avesCur = serie[0]?.lote?.cantidad_aves_actuales
+  const consumoAveCur = avesCur > 0 && consumo > 0 ? consumo / avesCur : null
+  if (consumosAve.length >= 7 && consumoAveCur != null) {
+    const m = medianaArr(consumosAve)
+    if (m > 0 && consumoAveCur < 0.5 * m) {
+      razones.push({
+        campo: 'Consumo de alimento',
+        valor: `${consumo.toFixed(2)} kg`,
+        mediana: `${(m * avesCur).toFixed(2)} kg esperado (mediana/ave × aves)`,
+        regla: 'valor < 50 % de la mediana de los últimos 30 registros',
+      })
+    }
+    const piso = Math.max(PISO_MAD_CONSUMO_FRAC * m, 1e-4)
+    const z = zRobusto(consumoAveCur, consumosAve.slice(0, 14), { pisoMad: piso })
+    if (z != null && Math.abs(z) > UMBRAL_Z) {
+      razones.push({
+        campo: 'Consumo de alimento',
+        valor: `${consumo.toFixed(2)} kg`,
+        mediana: `${(m * avesCur).toFixed(2)} kg esperado`,
+        regla: `z robusto = ${z.toFixed(2)} (|z| > ${UMBRAL_Z})`,
+      })
+    }
+  }
+
+  return razones
 }
 
 function InfoBox({ type = 'info', icon: Icon, children }) {
@@ -256,17 +325,45 @@ export default function ProduccionForm() {
   const online = useOnlineStatus()
   const qc = useQueryClient()
   const { checkStockMinimo } = useAlertasUmbrales()
+  const { recalcular: recalcularAnomalias } = useAnomalias()
   const [posturaCalc, setPosturaCalc]     = useState(null)
   const [confirmOpen, setConfirmOpen]     = useState(false)
   const [pendingValues, setPendingValues] = useState(null)
+  const [sospechosoOpen, setSospechosoOpen] = useState(false)
+  const [sospechas, setSospechas]           = useState([])
+  const [sospechosoValues, setSospechosoValues] = useState(null)
 
   const onSubmit = (values) => {
+    const posturaCandidata = calcPostura(values.huevos_producidos, avesRef)
+    const razones = detectarValoresSospechosos({
+      postura: posturaCandidata,
+      consumo: Number(values.consumo_alimento_kg),
+      serieReciente,
+    })
+    if (razones.length) {
+      setSospechas(razones)
+      setSospechosoValues(values)
+      setSospechosoOpen(true)
+      return
+    }
     if (isEdit) {
       setPendingValues(values)
       setConfirmOpen(true)
     } else {
       mutation.mutate(values)
     }
+  }
+
+  function aceptarSospechoso() {
+    setSospechosoOpen(false)
+    if (isEdit) {
+      setPendingValues(sospechosoValues)
+      setConfirmOpen(true)
+    } else if (sospechosoValues) {
+      mutation.mutate(sospechosoValues)
+    }
+    setSospechosoValues(null)
+    setSospechas([])
   }
 
   const { register, handleSubmit, watch, reset, setValue, formState: { errors, isSubmitting } } = useForm({
@@ -360,6 +457,26 @@ export default function ProduccionForm() {
       return data
     },
     enabled: !!galponId && !isEdit,
+  })
+
+  /* ── Serie reciente (últimos 30) para validaciones ── */
+  const { data: serieReciente } = useQuery({
+    queryKey: ['produccion-serie-30', galponIdActual, id],
+    queryFn: async () => {
+      const desde = new Date()
+      desde.setDate(desde.getDate() - 30)
+      const desdeStr = desde.toISOString().slice(0, 10)
+      const { data } = await supabase
+        .from('produccion')
+        .select('id, fecha, porcentaje_postura, consumo_alimento_kg, lote:lotes(cantidad_aves_actuales)')
+        .eq('galpon_id', galponIdActual)
+        .gte('fecha', desdeStr)
+        .order('fecha', { ascending: false })
+        .limit(30)
+      return (data || []).filter(r => r.id !== id)
+    },
+    enabled: !!galponIdActual,
+    staleTime: 60_000,
   })
 
   /* ── Fechas registradas del galpón (validación local de duplicado) ── */
@@ -523,7 +640,7 @@ export default function ProduccionForm() {
         }
       }
     },
-    onSuccess: async (result) => {
+    onSuccess: async (result, values) => {
       qc.invalidateQueries({ queryKey: ['produccion'] })
       qc.invalidateQueries({ queryKey: ['produccion-detalle', id] })
       qc.invalidateQueries({ queryKey: ['auditoria-produccion', id] })
@@ -531,6 +648,12 @@ export default function ProduccionForm() {
       qc.invalidateQueries({ queryKey: ['insumos'] })
       qc.invalidateQueries({ queryKey: ['insumos-activos'] })
       qc.invalidateQueries({ queryKey: ['galpon-alimento'] })
+
+      const galponParaAnomalias = isEdit ? registro?.galpon_id : values?.galpon_id
+      const fechaParaAnomalias  = isEdit ? registro?.fecha      : values?.fecha
+      if (galponParaAnomalias && fechaParaAnomalias) {
+        recalcularAnomalias({ galpon_id: galponParaAnomalias, fecha: fechaParaAnomalias })
+      }
 
       if (online && galponAlimento && Number(galponAlimento.stock_minimo) > 0) {
         const { data: fresh } = await supabase
@@ -863,6 +986,39 @@ export default function ProduccionForm() {
               )
             })}
           </div>
+        </div>
+      </Modal>
+
+      {/* ── Modal valor sospechoso ── */}
+      <Modal
+        open={sospechosoOpen}
+        onClose={() => { setSospechosoOpen(false); setSospechas([]); setSospechosoValues(null) }}
+        title="Confirmar valores inusuales"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => { setSospechosoOpen(false); setSospechas([]); setSospechosoValues(null) }}>
+              Revisar
+            </Button>
+            <Button variant="danger" onClick={aceptarSospechoso}>
+              Guardar igualmente
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex items-start gap-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+            <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+            <p>Los siguientes valores son muy distintos a los recientes de este galpón. Verificá antes de guardar.</p>
+          </div>
+          <ul className="space-y-2">
+            {sospechas.map((s, i) => (
+              <li key={i} className="rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/40 px-3 py-2 text-sm">
+                <p className="font-semibold text-stone-800 dark:text-stone-100">{s.campo}: <span className="text-amber-600 dark:text-amber-400 tabular-nums">{s.valor}</span></p>
+                <p className="text-xs text-stone-500 dark:text-stone-400 mt-1">Mediana reciente: <strong>{s.mediana}</strong></p>
+                <p className="text-xs text-stone-500 dark:text-stone-400 italic mt-0.5">Regla: {s.regla}</p>
+              </li>
+            ))}
+          </ul>
         </div>
       </Modal>
     </div>

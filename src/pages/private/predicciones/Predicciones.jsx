@@ -1,7 +1,14 @@
 import { useState, useMemo } from 'react'
 import { useAuth } from '../../../context/AuthContext'
 import { useA11y } from '../../../context/AccessibilityContext'
-import { useGalponesPrediccion, usePrediccionData } from '../../../hooks/usePrediccion'
+import {
+  useGalponesPrediccion,
+  usePrediccionData,
+  useMortalidadPrediccionData,
+  PRED_VENTANA_HISTORICA,
+  PRED_DIAS_GRAFICO,
+} from '../../../hooks/usePrediccion'
+import { useConfig } from '../../../context/ConfigContext'
 import PageHeader from '../../../components/ui/PageHeader'
 import { Skeleton } from '../../../components/ui/Skeleton'
 import { formatNumber } from '../../../lib/utils'
@@ -12,7 +19,7 @@ import {
 } from 'recharts'
 import {
   Egg, Package, TrendingUp, Target, AlertTriangle,
-  Info, Building2, BarChart3,
+  Info, Building2, BarChart3, Skull, Activity,
 } from 'lucide-react'
 
 /* ── Stat card ── */
@@ -160,9 +167,11 @@ function SinDatos({ galpones }) {
 export default function Predicciones() {
   const { isAdmin, perfil } = useAuth()
   const { dark }            = useA11y()
+  const { config }          = useConfig()
 
   const [galponId,  setGalponId]  = useState('todos')
   const [horizonte, setHorizonte] = useState(14)
+  const [tab, setTab]             = useState('produccion')
 
   const { data: galpones, isLoading: loadingGalpones } = useGalponesPrediccion(isAdmin, perfil?.id)
 
@@ -172,6 +181,13 @@ export default function Predicciones() {
   }, [galponId, galpones])
 
   const { data, isLoading } = usePrediccionData({ galponIds, diasFuturos: horizonte })
+
+  const umbralBajasDia = Math.max(
+    1,
+    Math.round((Number(config.produccion?.alerta_mortalidad ?? 1) / 100) * 1000)
+  )
+  const { data: mortData, isLoading: mortLoading } =
+    useMortalidadPrediccionData({ galponIds, diasFuturos: horizonte, umbralDia: umbralBajasDia })
 
   const gridColor    = dark ? '#292524' : '#f5f5f4'
   const axisColor    = dark ? '#78716c' : '#a8a29e'
@@ -236,13 +252,53 @@ export default function Predicciones() {
         </div>
       </div>
 
-      {/* ── Sin datos ── */}
-      {!isLoading && (!data?.suficientesDatos) && (
+      {/* ── Tab bar ── */}
+      <div className="card p-1.5">
+        <div className="flex gap-1">
+          {[
+            { id: 'produccion', label: 'Producción',  icon: Egg },
+            { id: 'mortalidad', label: 'Mortalidad',  icon: Skull },
+          ].map(t => {
+            const Icon = t.icon
+            const active = tab === t.id
+            return (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id)}
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium flex-1 justify-center transition-colors ${
+                  active
+                    ? 'bg-primary-600 text-white shadow-sm'
+                    : 'text-stone-500 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {t.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+
+      {tab === 'mortalidad' && (
+        <MortalidadTab
+          data={mortData}
+          loading={mortLoading}
+          horizonte={horizonte}
+          umbralBajasDia={umbralBajasDia}
+          dark={dark}
+          hoyLabel={hoyLabel}
+          gridColor={gridColor}
+          axisColor={axisColor}
+          tooltipStyle={tooltipStyle}
+        />
+      )}
+
+      {tab === 'produccion' && !isLoading && (!data?.suficientesDatos) && (
         <SinDatos galpones={galpones} />
       )}
 
       {/* ── KPI cards ── */}
-      {(isLoading || data?.suficientesDatos) && (
+      {tab === 'produccion' && (isLoading || data?.suficientesDatos) && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <StatCard
             loading={isLoading}
@@ -280,7 +336,7 @@ export default function Predicciones() {
       )}
 
       {/* ── Gráfica producción ── */}
-      {(isLoading || data?.suficientesDatos) && (
+      {tab === 'produccion' && (isLoading || data?.suficientesDatos) && (
         <div className="card p-5">
           <div className="flex items-center justify-between mb-5">
             <div className="flex items-center gap-2.5">
@@ -421,7 +477,7 @@ export default function Predicciones() {
       )}
 
       {/* ── Gráfica consumo ── */}
-      {(isLoading || (data?.suficientesDatos && hayConsumo)) && (
+      {tab === 'produccion' && (isLoading || (data?.suficientesDatos && hayConsumo)) && (
         <div className="card p-5">
           <div className="flex items-center gap-2.5 mb-5">
             <div className="w-8 h-8 bg-gradient-to-br from-teal-400 to-teal-600 rounded-lg flex items-center justify-center shadow-sm">
@@ -490,7 +546,7 @@ export default function Predicciones() {
       )}
 
       {/* ── Stock de alimento ── */}
-      {!isLoading && data?.suficientesDatos && (
+      {tab === 'produccion' && !isLoading && data?.suficientesDatos && (
         <StockAlimentoCard
           insumos={data.stockAlimento}
           consumoPromDiario={data.consumoPromDiario}
@@ -498,11 +554,12 @@ export default function Predicciones() {
       )}
 
       {/* ── Nota informativa ── */}
-      {!isLoading && data?.suficientesDatos && (
+      {tab === 'produccion' && !isLoading && data?.suficientesDatos && (
         <div className="flex items-start gap-2.5 px-4 py-3 bg-stone-50 dark:bg-stone-800/40 border border-stone-200 dark:border-stone-700/50 rounded-xl">
           <Info className="h-4 w-4 text-stone-400 dark:text-stone-500 flex-shrink-0 mt-0.5" />
           <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
-            Las predicciones se basan en regresión lineal de los últimos 60 días de registros.
+            Las predicciones se basan en regresión lineal sobre los últimos <strong>{PRED_VENTANA_HISTORICA} días</strong> de registros
+            (la gráfica muestra solo los últimos <strong>{PRED_DIAS_GRAFICO} días</strong> para legibilidad).
             La precisión aumenta con más datos históricos y puede verse afectada por eventos
             externos (enfermedades, cambios de temperatura, cambio de lote).{' '}
             {data.r2 < 40 && (
@@ -515,7 +572,7 @@ export default function Predicciones() {
       )}
 
       {/* Alerta si consumo no registrado */}
-      {!isLoading && data?.suficientesDatos && !hayConsumo && (
+      {tab === 'produccion' && !isLoading && data?.suficientesDatos && !hayConsumo && (
         <div className="flex items-start gap-2.5 px-4 py-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-xl">
           <AlertTriangle className="h-4 w-4 text-amber-500 flex-shrink-0 mt-0.5" />
           <p className="text-xs text-amber-700 dark:text-amber-400 leading-relaxed">
@@ -524,6 +581,220 @@ export default function Predicciones() {
           </p>
         </div>
       )}
+    </div>
+  )
+}
+
+/* ══════════════════════════════════════════════
+   PESTAÑA: MORTALIDAD (Poisson GLM)
+══════════════════════════════════════════════ */
+function MortalidadTab({ data, loading, horizonte, umbralBajasDia, gridColor, axisColor, tooltipStyle }) {
+  if (loading) {
+    return (
+      <div className="space-y-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[0,1,2,3].map(i => <Skeleton key={i} className="h-24 rounded-2xl" />)}
+        </div>
+        <Skeleton className="h-64 rounded-2xl" />
+      </div>
+    )
+  }
+
+  if (!data) {
+    return (
+      <div className="card p-8 text-center">
+        <Skull className="h-6 w-6 text-stone-400 mx-auto mb-2" />
+        <p className="text-sm text-stone-500 dark:text-stone-400">Sin datos para predecir mortalidad.</p>
+      </div>
+    )
+  }
+
+  const { modelo, metrica, totales, allData, hist30, pred30, suficientesDatos, tipoModelo, diasConRegistro } = data
+  const pSuperaPorcentaje = (totales.pSuperaUmbral * 100).toFixed(1)
+
+  return (
+    <div className="space-y-5">
+      {/* Banner modelo */}
+      <div className={`flex items-start gap-3 px-4 py-3 rounded-xl border ${
+        suficientesDatos
+          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400'
+          : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400'
+      }`}>
+        <Activity className="h-4 w-4 flex-shrink-0 mt-0.5" />
+        <div className="text-xs leading-relaxed">
+          <p className="font-semibold">
+            {suficientesDatos ? `Modelo Poisson-GLM (log-link, IRLS)` : `Fallback: media móvil exponencial`}
+          </p>
+          <p className="opacity-80 mt-0.5">
+            {suficientesDatos
+              ? `Features: ${modelo?.features?.join(', ')}. Ventana histórica: ${PRED_VENTANA_HISTORICA} días (gráfica muestra ${PRED_DIAS_GRAFICO}). Intervalo 95 % Poisson.`
+              : `Con ${diasConRegistro} días de registros no hay suficiente señal para un GLM; se usa EWMA como aproximación.`}
+          </p>
+        </div>
+      </div>
+
+      {/* KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <StatCard
+          icon={Skull}
+          gradient="from-red-400 to-red-600"
+          label="Bajas esperadas 7d"
+          value={formatNumber(Math.round(totales.bajas7d))}
+          sub="Σ μ próximos 7 días"
+        />
+        <StatCard
+          icon={Skull}
+          gradient="from-rose-400 to-rose-600"
+          label={`Bajas esperadas ${horizonte}d`}
+          value={formatNumber(Math.round(totales.bajas14d))}
+          sub={`Σ μ próximos ${horizonte} días`}
+        />
+        <StatCard
+          icon={AlertTriangle}
+          gradient="from-amber-400 to-amber-600"
+          label={`P(bajas > ${umbralBajasDia}/día)`}
+          value={`${pSuperaPorcentaje}%`}
+          sub="al menos un día del horizonte"
+        />
+        <StatCard
+          icon={BarChart3}
+          gradient={tipoModelo === 'Poisson-GLM' ? 'from-emerald-400 to-emerald-600' : 'from-stone-400 to-stone-600'}
+          label="MAE backtest"
+          value={metrica ? `${metrica.mae}` : '—'}
+          sub={metrica
+            ? `vs línea base ${metrica.maeBaseline}${metrica.mejoraVsBaseline != null ? ` (−${metrica.mejoraVsBaseline}%)` : ''}`
+            : 'sin backtest'}
+        />
+      </div>
+
+      {/* Gráfico */}
+      <div className="card p-5">
+        <div className="flex items-center gap-2.5 mb-5">
+          <div className="w-8 h-8 bg-gradient-to-br from-red-400 to-red-600 rounded-lg flex items-center justify-center shadow-sm">
+            <Skull className="h-4 w-4 text-white" />
+          </div>
+          <div>
+            <h2 className="section-title leading-none">Mortalidad diaria</h2>
+            <p className="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5">
+              {hist30.length} días histórico + {pred30.length} días predicción · banda = intervalo 95 % Poisson
+            </p>
+          </div>
+        </div>
+
+        <ResponsiveContainer width="100%" height={260}>
+          <ComposedChart data={allData || []} margin={{ top: 4, right: 20, left: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id="gradBajasHist" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%"  stopColor="#dc2626" stopOpacity={0.3} />
+                <stop offset="95%" stopColor="#dc2626" stopOpacity={0.02} />
+              </linearGradient>
+              <linearGradient id="gradBanda" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%"  stopColor="#f87171" stopOpacity={0.3} />
+                <stop offset="95%" stopColor="#f87171" stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+            <XAxis
+              dataKey="fechaLabel"
+              tick={{ fontSize: 9, fill: axisColor }}
+              axisLine={false} tickLine={false}
+              interval={Math.floor((hist30.length + pred30.length) / 8)}
+            />
+            <YAxis tick={{ fontSize: 10, fill: axisColor }} axisLine={false} tickLine={false} width={40} allowDecimals={false} />
+            <Tooltip
+              contentStyle={tooltipStyle}
+              formatter={(v, name) => {
+                if (name === 'Banda 95%') return [`${v?.[0] ?? '—'} – ${v?.[1] ?? '—'}`, name]
+                return [typeof v === 'number' ? v.toFixed(2) : v, name]
+              }}
+            />
+            <ReferenceLine y={umbralBajasDia} stroke="#f59e0b" strokeDasharray="4 4" strokeWidth={1.2}
+              label={{ value: `Umbral ${umbralBajasDia}`, position: 'right', fontSize: 9, fill: '#f59e0b' }} />
+
+            {/* Banda intervalo 95% */}
+            <Area
+              dataKey="banda"
+              stroke="none"
+              fill="url(#gradBanda)"
+              connectNulls={false}
+              name="Banda 95%"
+              isAnimationActive={false}
+            />
+            {/* Bajas históricas */}
+            <Area
+              dataKey="bajas"
+              stroke="#dc2626"
+              strokeWidth={2.5}
+              fill="url(#gradBajasHist)"
+              dot={{ r: 2, fill: '#dc2626' }}
+              connectNulls={false}
+              name="Bajas (hist.)"
+              activeDot={{ r: 4, fill: '#dc2626' }}
+            />
+            {/* Predicción μ */}
+            <Line
+              dataKey="mu"
+              stroke="#f87171"
+              strokeWidth={2}
+              strokeDasharray="7 4"
+              dot={{ r: 2.5, fill: '#f87171' }}
+              connectNulls={false}
+              name="Predicción μ"
+              activeDot={{ r: 4, fill: '#f87171' }}
+            />
+          </ComposedChart>
+        </ResponsiveContainer>
+
+        <div className="flex flex-wrap items-center gap-4 mt-3 pt-3 border-t border-stone-100 dark:border-stone-800">
+          <div className="flex items-center gap-1.5">
+            <div className="w-5 h-0.5 bg-red-600 rounded" />
+            <span className="text-[10px] text-stone-500 dark:text-stone-400">Bajas registradas</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <svg width="20" height="4"><line x1="0" y1="2" x2="20" y2="2" stroke="#f87171" strokeWidth="2" strokeDasharray="5,3" /></svg>
+            <span className="text-[10px] text-stone-500 dark:text-stone-400">μ Poisson predicha</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <div className="w-3 h-3 bg-red-300/60 rounded-sm" />
+            <span className="text-[10px] text-stone-500 dark:text-stone-400">Intervalo 95 %</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Coeficientes modelo */}
+      {suficientesDatos && modelo?.beta && (
+        <div className="card p-5">
+          <div className="flex items-center gap-2.5 mb-4">
+            <div className="w-8 h-8 bg-gradient-to-br from-stone-400 to-stone-600 rounded-lg flex items-center justify-center shadow-sm">
+              <Activity className="h-4 w-4 text-white" />
+            </div>
+            <div>
+              <h2 className="section-title leading-none">Coeficientes del modelo</h2>
+              <p className="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5">
+                β en escala log; exp(β) multiplica la tasa esperada
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {Object.entries(modelo.beta).map(([k, v]) => (
+              <div key={k} className="rounded-xl border border-stone-100 dark:border-stone-800 px-3 py-2">
+                <p className="text-[10px] text-stone-400 dark:text-stone-500 uppercase tracking-wide">{k}</p>
+                <p className="text-sm font-bold tabular-nums text-stone-800 dark:text-stone-100">{Number(v).toFixed(3)}</p>
+                <p className="text-[10px] text-stone-400 dark:text-stone-500">exp = {Math.exp(Math.min(v, 30)).toFixed(3)}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-start gap-2.5 px-4 py-3 bg-stone-50 dark:bg-stone-800/40 border border-stone-200 dark:border-stone-700/50 rounded-xl">
+        <Info className="h-4 w-4 text-stone-400 dark:text-stone-500 flex-shrink-0 mt-0.5" />
+        <p className="text-xs text-stone-500 dark:text-stone-400 leading-relaxed">
+          Regresión de Poisson (log-link) ajustada con IRLS sobre {PRED_VENTANA_HISTORICA} días. Predicciones se extrapolan asumiendo
+          que postura, consumo y ambiente se mantienen en el promedio de los últimos 14 días.
+          Para eventos externos (brote, cambio de alimento) el intervalo se amplía naturalmente.
+        </p>
+      </div>
     </div>
   )
 }

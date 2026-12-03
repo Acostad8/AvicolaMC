@@ -63,6 +63,14 @@ const MovimientoForm = lazy(() => import('./pages/private/insumos/MovimientoForm
 // Alimentación
 const Alimentacion = lazy(() => import('./pages/private/alimentacion/Alimentacion'))
 
+// Ambiente
+const AmbienteList    = lazy(() => import('./pages/private/ambiente/AmbienteList'))
+const AmbienteForm    = lazy(() => import('./pages/private/ambiente/AmbienteForm'))
+const AmbienteDetalle = lazy(() => import('./pages/private/ambiente/AmbienteDetalle'))
+
+// Anomalías
+const Anomalias = lazy(() => import('./pages/private/anomalias/Anomalias'))
+
 // Empleados
 const EmpleadosList   = lazy(() => import('./pages/private/empleados/EmpleadosList'))
 const EmpleadoForm    = lazy(() => import('./pages/private/empleados/EmpleadoForm'))
@@ -178,6 +186,11 @@ export default function App() {
 
                     <Route path="/dashboard/alimentacion" element={<Alimentacion />} />
 
+                    <Route path="/dashboard/ambiente"              element={<AmbienteList />} />
+                    <Route path="/dashboard/ambiente/nuevo"        element={<AmbienteForm />} />
+                    <Route path="/dashboard/ambiente/:id"          element={<AmbienteDetalle />} />
+                    <Route path="/dashboard/ambiente/:id/editar"   element={<AmbienteForm />} />
+
                     <Route path="/dashboard/empleados" element={<AdminRoute><EmpleadosList /></AdminRoute>} />
                     <Route path="/dashboard/empleados/nuevo" element={<AdminRoute><EmpleadoForm /></AdminRoute>} />
                     <Route path="/dashboard/empleados/:id" element={<AdminRoute><EmpleadoDetalle /></AdminRoute>} />
@@ -194,6 +207,7 @@ export default function App() {
                     <Route path="/dashboard/proveedores/:id/editar" element={<AdminRoute><ProveedorForm /></AdminRoute>} />
 
                     <Route path="/dashboard/gemelo-digital" element={<GemeloDigital />} />
+                    <Route path="/dashboard/anomalias"     element={<Anomalias />} />
                     <Route path="/dashboard/predicciones" element={<Predicciones />} />
                     <Route path="/dashboard/reportes" element={<Reportes />} />
                     <Route path="/dashboard/configuracion" element={<AdminRoute><Configuracion /></AdminRoute>} />

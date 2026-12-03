@@ -7,7 +7,7 @@ import { formatDate, downloadCSV, getLabelFromValue, CAUSAS_MORTALIDAD, TIPOS_TR
 import Button from '../../components/ui/Button'
 import { StatusBadge } from '../../components/ui/Badge'
 import PageHeader from '../../components/ui/PageHeader'
-import { Download, FileText, Egg, Skull, Syringe, Package, BarChart2, ChevronUp, ChevronDown, ArrowUpDown, Crown, AlertTriangle } from 'lucide-react'
+import { Download, FileText, Egg, Skull, Syringe, Package, BarChart2, ChevronUp, ChevronDown, ArrowUpDown, Crown, AlertTriangle, Brain, Sparkles, Activity, Info, ShieldAlert } from 'lucide-react'
 import { TableSkeleton } from '../../components/ui/Skeleton'
 import jsPDF from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -18,6 +18,7 @@ const REPORTES = [
   { id: 'tratamientos', label: 'Tratamientos', icon: Syringe,   gradient: 'from-blue-400 to-blue-600',     desc: 'Vacunas y medicaciones' },
   { id: 'insumos',      label: 'Insumos',      icon: Package,   gradient: 'from-green-400 to-green-600',   desc: 'Stock y movimientos (Admin)' },
   { id: 'comparativa',  label: 'Comparativa',  icon: BarChart2, gradient: 'from-violet-400 to-violet-600', desc: 'Ranking entre galpones' },
+  { id: 'ia',           label: 'Acerca de la IA', icon: Brain,  gradient: 'from-primary-400 to-primary-600', desc: 'Técnicas, variables y métricas' },
 ]
 
 export default function Reportes() {
@@ -729,6 +730,10 @@ export default function Reportes() {
         {/* ── Filtros y resultados ── */}
         <div className="lg:col-span-3 space-y-4">
 
+          {activeReport === 'ia' && <IaAcercaPanel />}
+
+          {activeReport !== 'ia' && (
+          <>
           {/* Filters */}
           <div className="card p-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -863,7 +868,110 @@ export default function Reportes() {
               }
             </div>
           </div>
+          </>
+          )}
 
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ══════════════════════════════════════════════
+   "Acerca de la IA" — ficha técnica
+══════════════════════════════════════════════ */
+function IaAcercaPanel() {
+  return (
+    <div className="space-y-4">
+      <div className="card p-5">
+        <div className="flex items-center gap-3 pb-4 border-b border-stone-100 dark:border-stone-800 mb-4">
+          <div className="w-10 h-10 bg-gradient-to-br from-primary-400 to-primary-600 rounded-xl flex items-center justify-center shadow-sm">
+            <Sparkles className="h-5 w-5 text-white" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-stone-800 dark:text-stone-100">Acerca de la IA en SIAMC</p>
+            <p className="text-xs text-stone-400 dark:text-stone-500">Técnicas, variables, métricas y limitaciones — resumen para sustentación</p>
+          </div>
+        </div>
+
+        <div className="space-y-5 text-sm text-stone-600 dark:text-stone-300 leading-relaxed">
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <AlertTriangle className="h-4 w-4 text-amber-500" /> Detección de anomalías
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li><strong>z-robusto</strong>: z = (x − mediana) / max(1.4826·MAD, piso). Umbral |z| &gt; 3.5. Ventana 14 registros previos sin huecos &gt; 7 días.</li>
+              <li><strong>Cola Poisson</strong> en bajas: alerta si P(X ≥ k | λ = media previa) &lt; 0.001 y k ≥ 15.</li>
+              <li><strong>Regla experta</strong>: valor &lt; 50 % de la mediana de los últimos 30 → "posible error de registro".</li>
+              <li><strong>Ambiente</strong>: temp_max &gt; 32 °C o humedad &gt; 80 %.</li>
+              <li>Variables: postura (%), consumo/ave (kg), bajas, temp_max, humedad.</li>
+              <li>Métrica operativa: <strong>precisión = confirmadas / (confirmadas + descartadas)</strong>, visible en la página de anomalías.</li>
+              <li>Limitación: deterioros lentos (p. ej. estrés calórico gradual) pueden quedar por debajo del umbral — pendiente ampliar con CUSUM/EWMA.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <Brain className="h-4 w-4 text-primary-500" /> Sistema basado en conocimiento
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li><strong>Encadenamiento hacia adelante</strong> sobre reglas <code>condiciones jsonb</code> → <code>conclusion</code> con <code>certeza</code> ∈ [0,1].</li>
+              <li>Hechos: signos clínicos de los últimos 3 días, Δ postura 7 vs 7, Δ consumo 7 vs 7, bajas vs media 7 d, temp_max, humedad, anomalías activas.</li>
+              <li>Combinación de certezas <strong>MYCIN</strong>: CF = CF₁ + CF₂·(1 − CF₁) cuando varias reglas apuntan a la misma conclusión.</li>
+              <li>Cada diagnóstico expone <strong>reglas disparadas + hechos evaluados</strong> (trazabilidad).</li>
+              <li>Fuentes de las reglas: manual técnico, veterinario, bioseguridad (campo <code>fuente</code>).</li>
+              <li>Limitación: no reemplaza al veterinario — sirve como primera aproximación.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <Activity className="h-4 w-4 text-emerald-500" /> Predicción
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li><strong>Producción de huevos</strong>: regresión lineal sobre 60 días (ajuste); gráfico muestra 30 por legibilidad. R² reportado.</li>
+              <li><strong>Mortalidad</strong>: regresión de <strong>Poisson</strong> (log-link, IRLS, regularización L2). Features: día, bajas media 7 d, postura, consumo/ave, temp_max, humedad.</li>
+              <li>Intervalo de predicción <strong>95 %</strong> (aproximación normal de Poisson); P(bajas &gt; umbral/día).</li>
+              <li>Backtest <strong>rolling-origin</strong> contra línea base (media 7 d): MAE y deviance Poisson.</li>
+              <li>Fallback <strong>EWMA</strong> α=0.3 si hay menos de 14 días con señal.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <Sparkles className="h-4 w-4 text-primary-500" /> Chatbot
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li>Modelo: <code>llama-3.3-70b-versatile</code> vía Groq (Edge Function <code>chat-avicola</code>).</li>
+              <li>Contexto inyectado: producción + mortalidad + inventario + <strong>anomalías recientes</strong> + <strong>diagnósticos SBC</strong> + <strong>predicción de mortalidad</strong>.</li>
+              <li>Reglas de respuesta: citar <strong>código de regla</strong> ("R02_calor") y <strong>estadístico</strong> ("z=−4.1", "P(X≥40|λ=2.5)=3e-7"); disclaimer veterinario para consejos clínicos.</li>
+              <li>Cache in-memory por usuario con TTL 60 s; respuesta streaming SSE.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <Info className="h-4 w-4 text-stone-400" /> Variables de entrada
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li><strong>Producción</strong>: huevos producidos, % postura, consumo de alimento (kg).</li>
+              <li><strong>Mortalidad</strong>: cantidad de bajas, causa, signos clínicos (array).</li>
+              <li><strong>Ambiente</strong>: temperatura mín/máx, humedad, consumo de agua (tabla <code>condiciones_ambientales</code>).</li>
+              <li><strong>Operativas</strong>: aves activas por lote, capacidad del galpón, tratamientos activos.</li>
+            </ul>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-stone-800 dark:text-stone-100 mb-2">
+              <ShieldAlert className="h-4 w-4 text-red-500" /> Limitaciones conocidas
+            </h3>
+            <ul className="list-disc pl-5 space-y-1.5 text-xs">
+              <li>El detector por umbral puede no capturar <strong>deterioros graduales</strong>; usa CUSUM/EWMA si necesitas sensibilidad adicional.</li>
+              <li>El GLM Poisson asume media ≈ varianza; en presencia de <strong>sobredispersión</strong> considerar Negative Binomial.</li>
+              <li>Las predicciones futuras asumen que postura, consumo y ambiente se mantienen en el promedio de los últimos 14 días — eventos externos aumentan el intervalo naturalmente pero no se anticipan.</li>
+              <li>Toda recomendación clínica es orientativa; el <strong>veterinario</strong> tiene la decisión final.</li>
+            </ul>
+          </section>
         </div>
       </div>
     </div>

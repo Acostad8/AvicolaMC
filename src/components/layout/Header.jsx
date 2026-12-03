@@ -12,6 +12,7 @@ import { OnlineIndicator, InstallButton } from '../ui/PWABadges'
 import PendingOpsBadge from '../ui/PendingOpsBadge'
 import { countPending } from '../../lib/outbox'
 import { drainQueue } from '../../lib/outbox'
+import { useAnomaliasPendientes } from '../../hooks/useAnomalias'
 import toast from 'react-hot-toast'
 
 /* ── Ícono por tipo de notificación ── */
@@ -167,6 +168,7 @@ function NotificationPanel({ onClose }) {
 export default function Header({ title, onMenuToggle }) {
   const { perfil, signOut } = useAuth()
   const { unreadCount } = useNotifications()
+  const { data: anomaliasPend } = useAnomaliasPendientes()
   const navigate = useNavigate()
   const [userOpen, setUserOpen]   = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
@@ -239,6 +241,18 @@ export default function Header({ title, onMenuToggle }) {
         <InstallButton />
         <PendingOpsBadge />
         <OnlineIndicator />
+
+        {/* ── Anomalías pendientes ── */}
+        {anomaliasPend > 0 && (
+          <Link
+            to="/dashboard/anomalias"
+            className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 hover:bg-amber-200 dark:hover:bg-amber-900/50 transition-colors text-xs font-semibold"
+            title={`${anomaliasPend} anomalía${anomaliasPend === 1 ? '' : 's'} pendiente${anomaliasPend === 1 ? '' : 's'} de revisión`}
+          >
+            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            <span className="tabular-nums">{anomaliasPend > 9 ? '9+' : anomaliasPend}</span>
+          </Link>
+        )}
 
         {/* ── Bell ── */}
         <div className="relative" ref={notifRef}>

@@ -22,6 +22,8 @@ import {
   CheckCircle2, AlertCircle, TrendingDown, Bird,
 } from 'lucide-react'
 import { useAlertasUmbrales } from '../../../hooks/useAlertasUmbrales'
+import { useAnomalias } from '../../../hooks/useAnomalias'
+import { Stethoscope } from 'lucide-react'
 
 const schema = z.object({
   fecha:          z.string().min(1, 'Requerido'),
@@ -30,6 +32,7 @@ const schema = z.object({
   causa:          z.string().min(1, 'Selecciona una causa'),
   causa_otra:     z.string().optional(),
   observaciones:  z.string().optional(),
+  signos:         z.array(z.string()).optional(),
 })
 
 function msDesdeCreacion(created_at) {
@@ -171,11 +174,32 @@ export default function MortalidadForm() {
   const qc = useQueryClient()
 
   const { checkMortalidad } = useAlertasUmbrales()
+  const { recalcular: recalcularAnomalias } = useAnomalias()
 
-  const { register, handleSubmit, watch, reset, formState: { errors, isSubmitting } } = useForm({
+  const { register, handleSubmit, watch, reset, setValue, formState: { errors, isSubmitting } } = useForm({
     resolver: zodResolver(schema),
-    defaultValues: { fecha: new Date().toISOString().slice(0, 10) },
+    defaultValues: { fecha: new Date().toISOString().slice(0, 10), signos: [] },
   })
+
+  const signosSeleccionados = watch('signos') || []
+  const { data: signosCat } = useQuery({
+    queryKey: ['signos-clinicos'],
+    queryFn: async () => {
+      const { data } = await supabase
+        .from('signos_clinicos')
+        .select('codigo, nombre')
+        .eq('activo', true)
+        .order('nombre')
+      return data || []
+    },
+    staleTime: 10 * 60_000,
+  })
+
+  function toggleSigno(codigo) {
+    const set = new Set(signosSeleccionados)
+    if (set.has(codigo)) set.delete(codigo); else set.add(codigo)
+    setValue('signos', [...set], { shouldDirty: true })
+  }
 
   const galponId      = watch('galpon_id')
   const causa         = watch('causa')
@@ -216,6 +240,7 @@ export default function MortalidadForm() {
       causa:          registro.causa,
       causa_otra:     registro.causa_otra || '',
       observaciones:  registro.observaciones || '',
+      signos:         registro.signos || [],
     })
   }, [registro, reset])
 
@@ -285,6 +310,7 @@ export default function MortalidadForm() {
           fecha: values.fecha, cantidad_bajas: new_bajas,
           causa: values.causa, causa_otra: values.causa === 'otra' ? (values.causa_otra || null) : null,
           observaciones: values.observaciones || null,
+          signos: values.signos && values.signos.length ? values.signos : null,
         }).eq('id', id)
         if (errUpd) throw errUpd
 
@@ -319,6 +345,7 @@ export default function MortalidadForm() {
           causa:          values.causa,
           causa_otra:     values.causa === 'otra' ? (values.causa_otra || null) : null,
           observaciones:  values.observaciones || null,
+          signos:         values.signos && values.signos.length ? values.signos : null,
           registrado_por: perfil.id,
           created_at:     nowIso,
           updated_at:     nowIso,
@@ -355,6 +382,12 @@ export default function MortalidadForm() {
       qc.invalidateQueries({ queryKey: ['lotes'] })
       qc.invalidateQueries({ queryKey: ['lote-activo'] })
       qc.invalidateQueries({ queryKey: ['dashboard-v2'] })
+
+      const galponParaAnomalias = isEdit ? registro?.galpon_id : values?.galpon_id
+      const fechaParaAnomalias  = isEdit ? registro?.fecha      : values?.fecha
+      if (galponParaAnomalias && fechaParaAnomalias) {
+        recalcularAnomalias({ galpon_id: galponParaAnomalias, fecha: fechaParaAnomalias })
+      }
       if (result?.offline) {
         toast.success('Guardado localmente. Se sincronizará al reconectar.')
       } else {
@@ -521,6 +554,42 @@ export default function MortalidadForm() {
                 {...register('causa_otra')}
               />
             )}
+          </FormSection>
+
+          {/* ── Signos clínicos ── */}
+          <FormSection icon={Stethoscope} title="Signos clínicos observados" gradient="from-indigo-400 to-indigo-600">
+            <p className="text-xs text-stone-500 dark:text-stone-400 -mt-1">
+              Marcá los síntomas visibles en el lote. Alimentan el sistema basado en conocimiento.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {(signosCat || []).map(s => {
+                const checked = signosSeleccionados.includes(s.codigo)
+                return (
+                  <button
+                    type="button"
+                    key={s.codigo}
+                    onClick={() => toggleSigno(s.codigo)}
+                    disabled={fueraDePlazo}
+                    className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors ${
+                      checked
+                        ? 'border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
+                        : 'border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-900 text-stone-600 dark:text-stone-400 hover:border-stone-300 dark:hover:border-stone-600'
+                    } ${fueraDePlazo ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className={`mt-0.5 inline-flex h-3.5 w-3.5 rounded border items-center justify-center flex-shrink-0 ${
+                        checked
+                          ? 'bg-indigo-500 border-indigo-500 text-white'
+                          : 'border-stone-300 dark:border-stone-600'
+                      }`}>
+                        {checked && <span className="block w-1.5 h-1.5 bg-white rounded-sm" />}
+                      </span>
+                      <span className="font-medium">{s.nombre}</span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
           </FormSection>
 
           {/* ── Observaciones ── */}

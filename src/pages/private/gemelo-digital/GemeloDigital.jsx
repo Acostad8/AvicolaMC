@@ -12,6 +12,7 @@ import PageHeader from '../../../components/ui/PageHeader'
 import Button from '../../../components/ui/Button'
 import { Skeleton } from '../../../components/ui/Skeleton'
 import EmptyState from '../../../components/ui/EmptyState'
+import DiagnosticoPanel from '../../../components/ui/DiagnosticoPanel'
 import {
   Building2, Activity, AlertTriangle, CheckCircle2, Egg, Skull, Syringe,
   X, Eye, Radio, Wrench, Zap, TrendingUp, TrendingDown,
@@ -793,6 +794,11 @@ function TwinPanel({ galpon, onClose, daily14 }) {
               </div>
             </section>
           )}
+
+          {/* Diagnóstico asistido (SBC) */}
+          <section>
+            <DiagnosticoPanel galponId={galpon.id} galponNombre={galpon.nombre} compact />
+          </section>
 
           {/* Encargado */}
           {galpon.encargado?.nombre_completo && (

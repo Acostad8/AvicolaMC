@@ -2,6 +2,14 @@ import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../lib/supabase'
 import { linearRegression } from '../lib/estadistica'
 import { format, subDays, addDays } from 'date-fns'
+import {
+  construirSerieDiaria,
+  entrenarYPredecirMortalidad,
+  VENTANA_HISTORICA_DIAS,
+} from '../lib/prediccionMortalidad'
+
+export const PRED_VENTANA_HISTORICA = VENTANA_HISTORICA_DIAS
+export const PRED_DIAS_GRAFICO = 30
 
 export function useGalponesPrediccion(isAdmin, perfilId) {
   return useQuery({
@@ -13,6 +21,89 @@ export function useGalponesPrediccion(isAdmin, perfilId) {
       if (!isAdmin) q = q.eq('encargado_id', perfilId)
       const { data } = await q
       return data || []
+    },
+  })
+}
+
+/**
+ * Datos y modelo Poisson-GLM para predicción de mortalidad.
+ * Ventana histórica: 60 días (coherente con la gráfica que muestra 30).
+ *
+ * @param {object} args
+ * @param {Array<string>} args.galponIds
+ * @param {number} args.diasFuturos horizonte de predicción
+ * @param {number} args.umbralDia   umbral de bajas/día para P(X > umbral)
+ */
+export function useMortalidadPrediccionData({ galponIds, diasFuturos = 14, umbralDia = 10 }) {
+  return useQuery({
+    queryKey: ['prediccion-mortalidad', [...(galponIds || [])].sort().join(','), diasFuturos, umbralDia],
+    enabled: !!(galponIds?.length),
+    staleTime: 10 * 60_000,
+    queryFn: async () => {
+      const hoy = new Date()
+      const fechaFin    = format(hoy, 'yyyy-MM-dd')
+      const fechaInicio = format(subDays(hoy, VENTANA_HISTORICA_DIAS - 1), 'yyyy-MM-dd')
+
+      const [{ data: prod }, { data: mort }, { data: amb }] = await Promise.all([
+        supabase.from('produccion')
+          .select('fecha, huevos_producidos, porcentaje_postura, consumo_alimento_kg, lote:lotes(cantidad_aves_actuales)')
+          .in('galpon_id', galponIds)
+          .gte('fecha', fechaInicio)
+          .order('fecha'),
+        supabase.from('mortalidad')
+          .select('fecha, cantidad_bajas')
+          .in('galpon_id', galponIds)
+          .gte('fecha', fechaInicio)
+          .order('fecha'),
+        supabase.from('condiciones_ambientales')
+          .select('fecha, temp_max, humedad_pct')
+          .in('galpon_id', galponIds)
+          .gte('fecha', fechaInicio)
+          .order('fecha'),
+      ])
+
+      const serie = construirSerieDiaria({
+        produccion: prod || [], mortalidad: mort || [], ambiente: amb || [],
+        fechaInicio, fechaFin,
+      })
+
+      const { modelo, prediccion, backtest, metrica } =
+        entrenarYPredecirMortalidad(serie, diasFuturos, umbralDia)
+
+      // Combinar últimos 30 días históricos + predicciones para gráfico
+      const hist30 = serie.slice(-PRED_DIAS_GRAFICO).map(r => ({
+        fecha: r.fecha, fechaLabel: r.fecha.slice(5),
+        bajas: r.bajas, bajas_real: r.bajas,
+      }))
+      const pred30 = prediccion.map(p => ({
+        fecha: p.fecha, fechaLabel: p.fecha.slice(5),
+        mu: p.mu, intervaloBajo: p.intervaloBajo, intervaloAlto: p.intervaloAlto,
+        pExcede: p.pExcede,
+        banda: [p.intervaloBajo, p.intervaloAlto],
+      }))
+      const lastH = hist30[hist30.length - 1]
+      const bridge = lastH ? { ...lastH, mu: lastH.bajas, intervaloBajo: lastH.bajas, intervaloAlto: lastH.bajas, banda: [lastH.bajas, lastH.bajas] } : null
+      const allData = bridge ? [...hist30.slice(0, -1), bridge, ...pred30] : [...hist30, ...pred30]
+
+      return {
+        modelo,
+        prediccion,
+        metrica,
+        backtest,
+        hist30, pred30, allData,
+        totales: {
+          bajas7d:  prediccion.slice(0, 7).reduce((s, p) => s + p.mu, 0),
+          bajas14d: prediccion.slice(0, 14).reduce((s, p) => s + p.mu, 0),
+          pSuperaUmbral: prediccion.length
+            ? 1 - prediccion.reduce((s, p) => s * (1 - p.pExcede), 1)
+            : 0,
+        },
+        diasHistoria: serie.length,
+        diasConRegistro: serie.filter(r => r.bajas > 0 || r.postura_pct != null).length,
+        fechaInicio, fechaFin,
+        suficientesDatos: !!modelo && modelo.tipo === 'Poisson-GLM',
+        tipoModelo: modelo?.tipo || null,
+      }
     },
   })
 }

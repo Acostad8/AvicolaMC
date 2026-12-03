@@ -9,6 +9,7 @@ import PageHeader from '../../../components/ui/PageHeader'
 import Button from '../../../components/ui/Button'
 import Badge, { StatusBadge } from '../../../components/ui/Badge'
 import AuditHistorial from '../../../components/ui/AuditHistorial'
+import DiagnosticoPanel from '../../../components/ui/DiagnosticoPanel'
 import { Pencil, Plus, Egg, Building2, Users, Layers, Calendar, Activity, Wheat, Package, AlertTriangle, ArrowRight, Clock } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { format, subDays } from 'date-fns'
@@ -498,6 +499,9 @@ export default function GalponDetalle() {
           <Button variant="secondary">Registrar mortalidad</Button>
         </Link>
       </div>
+
+      {/* ── Diagnóstico asistido (SBC) ── */}
+      <DiagnosticoPanel galponId={galpon.id} galponNombre={galpon.nombre} />
 
       {/* ── Historial de cambios ── */}
       <AuditHistorial

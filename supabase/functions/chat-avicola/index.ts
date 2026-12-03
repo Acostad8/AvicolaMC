@@ -21,6 +21,243 @@ function cacheSet(key: string, data: any) {
   farmCache.set(key, { data, expires: Date.now() + CACHE_TTL_MS })
 }
 
+// ────────────────────────────────────────────────────────────────────────
+//  SBC: motor de inferencia inline (puerto compacto de src/lib/sbc.js)
+// ────────────────────────────────────────────────────────────────────────
+const SBC_OPS: Record<string, (a: any, b: any) => boolean> = {
+  '>':      (a, b) => Number(a) >   Number(b),
+  '>=':     (a, b) => Number(a) >=  Number(b),
+  '<':      (a, b) => Number(a) <   Number(b),
+  '<=':     (a, b) => Number(a) <=  Number(b),
+  '=':      (a, b) => a === b || Number(a) === Number(b) || String(a) === String(b),
+  '!=':     (a, b) => !(a === b || Number(a) === Number(b) || String(a) === String(b)),
+  'in':     (a, b) => Array.isArray(a) ? a.includes(b) : String(a).includes(String(b)),
+  'not_in': (a, b) => Array.isArray(a) ? !a.includes(b) : !String(a).includes(String(b)),
+}
+
+function evaluarCondicionSBC(cond: any, hechos: any) {
+  const op = SBC_OPS[cond.op]
+  if (!op) return { ok: false, exp: `operador desconocido: ${cond.op}` }
+  if (cond.hecho === 'signo') {
+    const signos = hechos.signos || []
+    const presente = signos.includes(cond.valor)
+    const ok = cond.op === 'in' ? presente : cond.op === 'not_in' ? !presente : false
+    return { ok, exp: `signo "${cond.valor}" ${presente ? 'presente' : 'ausente'}` }
+  }
+  if (cond.hecho === 'sin_signos') {
+    const sin = !(hechos.signos && hechos.signos.length)
+    return { ok: cond.op === '=' ? sin === cond.valor : false, exp: `sin_signos = ${sin}` }
+  }
+  const v = hechos[cond.hecho]
+  if (v === undefined || v === null) return { ok: false, exp: `${cond.hecho} sin datos` }
+  return { ok: op(v, cond.valor), exp: `${cond.hecho} = ${v} (${cond.op} ${cond.valor})` }
+}
+
+function inferirSBC(hechos: any, reglas: any[]) {
+  const porConclusion = new Map<string, any>()
+  for (const r of reglas || []) {
+    if (r.activa === false) continue
+    const cond = Array.isArray(r.condiciones) ? r.condiciones : []
+    if (!cond.length) continue
+    const evals = cond.map((c: any) => evaluarCondicionSBC(c, hechos))
+    if (!evals.every((e: any) => e.ok)) continue
+    const cf = Number(r.certeza ?? 0.5)
+    const prev = porConclusion.get(r.conclusion)
+    if (prev) {
+      prev.certeza = prev.certeza + cf * (1 - prev.certeza)
+      prev.reglas.push({ codigo: r.codigo, cf, detalles: evals.map((e: any) => e.exp) })
+    } else {
+      porConclusion.set(r.conclusion, {
+        conclusion: r.conclusion,
+        recomendacion: r.recomendacion,
+        fuente: r.fuente,
+        certeza: cf,
+        reglas: [{ codigo: r.codigo, cf, detalles: evals.map((e: any) => e.exp) }],
+      })
+    }
+  }
+  return [...porConclusion.values()]
+    .map(d => ({ ...d, certeza: Math.min(1, d.certeza) }))
+    .sort((a, b) => b.certeza - a.certeza)
+}
+
+// ────────────────────────────────────────────────────────────────────────
+//  Contexto IA: anomalías recientes + diagnósticos SBC + predicción mortalidad
+// ────────────────────────────────────────────────────────────────────────
+async function fetchContextoIA(supabase: any, galponIds: string[] | null) {
+  const hoy = new Date().toISOString().slice(0, 10)
+  const d14 = new Date(Date.now() - 13 * 86400000).toISOString().slice(0, 10)
+  const d7  = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10)
+  const d3  = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10)
+
+  let anomQ: any = supabase.from('anomalias')
+    .select('galpon_id, fecha, variable, valor, esperado, estadistico, descripcion, severidad, estado, galpon:galpones(nombre)')
+    .in('estado', ['pendiente', 'confirmada'])
+    .order('fecha', { ascending: false })
+    .limit(10)
+  let prodQ: any = supabase.from('produccion')
+    .select('galpon_id, fecha, porcentaje_postura, consumo_alimento_kg, galpon:galpones(nombre), lote:lotes(cantidad_aves_actuales)')
+    .gte('fecha', d14).order('fecha', { ascending: true })
+  let mortQ: any = supabase.from('mortalidad')
+    .select('galpon_id, fecha, cantidad_bajas, signos, galpon:galpones(nombre)')
+    .gte('fecha', d14).order('fecha', { ascending: true })
+  let ambQ: any = supabase.from('condiciones_ambientales')
+    .select('galpon_id, fecha, temp_max, humedad_pct')
+    .gte('fecha', d14)
+
+  if (galponIds && galponIds.length) {
+    anomQ = anomQ.in('galpon_id', galponIds)
+    prodQ = prodQ.in('galpon_id', galponIds)
+    mortQ = mortQ.in('galpon_id', galponIds)
+    ambQ  = ambQ.in('galpon_id', galponIds)
+  }
+
+  const [anomR, reglasR, prodR, mortR, ambR] = await Promise.all([
+    anomQ,
+    supabase.from('reglas_conocimiento')
+      .select('codigo, nombre, condiciones, conclusion, recomendacion, certeza, fuente, activa')
+      .eq('activa', true),
+    prodQ, mortQ, ambQ,
+  ])
+
+  const anomalias = (anomR.data ?? []).map((a: any) => ({
+    galpon: a.galpon?.nombre, fecha: a.fecha, variable: a.variable,
+    valor: a.valor, esperado: a.esperado, estadistico: a.estadistico,
+    severidad: a.severidad, estado: a.estado, descripcion: a.descripcion,
+  }))
+  const reglas = reglasR.data ?? []
+
+  // Agrupar hechos por galpón para inferir SBC
+  const prodByGalpon: Record<string, any[]> = {}
+  const mortByGalpon: Record<string, any[]> = {}
+  const ambByGalpon:  Record<string, any[]> = {}
+  const nombreByGalpon: Record<string, string> = {}
+
+  for (const p of prodR.data ?? []) {
+    nombreByGalpon[p.galpon_id] ||= p.galpon?.nombre
+    ;(prodByGalpon[p.galpon_id] ||= []).push(p)
+  }
+  for (const m of mortR.data ?? []) {
+    nombreByGalpon[m.galpon_id] ||= m.galpon?.nombre
+    ;(mortByGalpon[m.galpon_id] ||= []).push(m)
+  }
+  for (const a of ambR.data ?? []) {
+    ;(ambByGalpon[a.galpon_id] ||= []).push(a)
+  }
+
+  const galponIdsCombinados = Array.from(new Set([
+    ...Object.keys(prodByGalpon),
+    ...Object.keys(mortByGalpon),
+    ...Object.keys(ambByGalpon),
+  ]))
+
+  function media(arr: number[]) {
+    const c = arr.filter(v => v != null && Number.isFinite(v))
+    return c.length ? c.reduce((s, v) => s + v, 0) / c.length : null
+  }
+
+  const diagnosticos: any[] = []
+  const prediccionMort: any[] = []
+
+  for (const gId of galponIdsCombinados) {
+    const prods = (prodByGalpon[gId] || []).slice().sort((a, b) => a.fecha.localeCompare(b.fecha))
+    const morts = (mortByGalpon[gId] || [])
+    const ambs  = (ambByGalpon[gId]  || [])
+    const nombre = nombreByGalpon[gId] || '—'
+
+    // Postura 7 vs 7
+    const postRec = prods.filter((p: any) => p.fecha >= d7).map((p: any) => Number(p.porcentaje_postura)).filter((v: number) => Number.isFinite(v))
+    const postPrev = prods.filter((p: any) => p.fecha < d7 && p.fecha >= d14).map((p: any) => Number(p.porcentaje_postura)).filter((v: number) => Number.isFinite(v))
+    const mediaPostRec  = media(postRec)
+    const mediaPostPrev = media(postPrev)
+    const deltaPostura7d = (mediaPostRec != null && mediaPostPrev != null) ? mediaPostRec - mediaPostPrev : null
+
+    // Consumo/ave 7 vs 7
+    function consumoAve(p: any) {
+      const aves = p.lote?.cantidad_aves_actuales
+      const kg = Number(p.consumo_alimento_kg)
+      return aves > 0 && kg > 0 ? kg / aves : null
+    }
+    const consRec = prods.filter((p: any) => p.fecha >= d7).map(consumoAve).filter((v: any) => v != null) as number[]
+    const consPrev = prods.filter((p: any) => p.fecha < d7 && p.fecha >= d14).map(consumoAve).filter((v: any) => v != null) as number[]
+    const mediaConsRec  = media(consRec)
+    const mediaConsPrev = media(consPrev)
+    const deltaConsumo7d = (mediaConsRec != null && mediaConsPrev != null && mediaConsPrev > 0)
+      ? ((mediaConsRec - mediaConsPrev) / mediaConsPrev) * 100 : null
+
+    // Bajas vs media 7d
+    const bajasHoy = morts.filter((m: any) => m.fecha === hoy).reduce((s: number, m: any) => s + Number(m.cantidad_bajas || 0), 0)
+    const bajasUlt7 = morts.filter((m: any) => m.fecha < hoy && m.fecha >= d7).map((m: any) => Number(m.cantidad_bajas || 0))
+    const mediaBajas7d = bajasUlt7.length ? bajasUlt7.reduce((s, v) => s + v, 0) / bajasUlt7.length : 0
+    const bajasVsMedia = mediaBajas7d > 0 ? bajasHoy / mediaBajas7d : (bajasHoy > 0 ? 999 : 0)
+
+    // Signos últimos 3 días
+    const signos = Array.from(new Set(
+      morts.filter((m: any) => m.fecha >= d3).flatMap((m: any) => m.signos || [])
+    ))
+
+    // Ambiente de hoy
+    const ambHoy = ambs.find((a: any) => a.fecha === hoy) || ambs[ambs.length - 1]
+
+    const hechos = {
+      signos,
+      postura_pct: mediaPostRec,
+      consumo_ave: mediaConsRec,
+      delta_postura_7d: deltaPostura7d,
+      delta_consumo_7d: deltaConsumo7d,
+      bajas_hoy: bajasHoy,
+      bajas_vs_media: bajasVsMedia,
+      temp_max: ambHoy?.temp_max ?? null,
+      humedad_pct: ambHoy?.humedad_pct ?? null,
+    }
+
+    const resultados = inferirSBC(hechos, reglas)
+    if (resultados.length) {
+      diagnosticos.push({
+        galpon: nombre,
+        hechos: {
+          delta_postura_7d: deltaPostura7d != null ? +deltaPostura7d.toFixed(2) : null,
+          delta_consumo_7d: deltaConsumo7d != null ? +deltaConsumo7d.toFixed(2) : null,
+          bajas_hoy: bajasHoy,
+          bajas_vs_media: +bajasVsMedia.toFixed(2),
+          temp_max: hechos.temp_max,
+          humedad_pct: hechos.humedad_pct,
+          signos,
+        },
+        diagnosticos: resultados.slice(0, 3).map(d => ({
+          conclusion: d.conclusion,
+          certeza: +d.certeza.toFixed(2),
+          recomendacion: d.recomendacion,
+          reglas: d.reglas.map((r: any) => r.codigo),
+        })),
+      })
+    }
+
+    // Predicción simple de mortalidad (EWMA sobre últimos 14 d; proyecta 7 días)
+    const bajasSerie = morts.map((m: any) => Number(m.cantidad_bajas || 0))
+    if (bajasSerie.length > 0) {
+      const alpha = 0.3
+      let level = bajasSerie[0]
+      for (let i = 1; i < bajasSerie.length; i++) level = alpha * bajasSerie[i] + (1 - alpha) * level
+      const mu = Math.max(0, level)
+      const sigma = Math.sqrt(Math.max(mu, 0.01))
+      prediccionMort.push({
+        galpon: nombre,
+        bajas_esperadas_proximos_7d: +(mu * 7).toFixed(1),
+        intervalo_95_por_dia: [Math.max(0, Math.round(mu - 1.96 * sigma)), Math.round(mu + 1.96 * sigma)],
+        tasa_esperada_dia: +mu.toFixed(2),
+        base: 'EWMA sobre bajas últimos 14 días',
+      })
+    }
+  }
+
+  return {
+    anomalias_recientes: anomalias,
+    diagnosticos_sbc: diagnosticos,
+    prediccion_mortalidad: prediccionMort,
+  }
+}
+
 // ── Datos para encargados (solo sus galpones, últimos 14 días) ────────────
 async function fetchEncargadoData(supabase: any, galponIds: string[]) {
   const hoy = new Date().toISOString().slice(0, 10)
@@ -272,7 +509,11 @@ Deno.serve(async (req) => {
       const cacheKey = `admin:${user.id}`
       farmData = cacheGet(cacheKey)
       if (!farmData) {
-        farmData = await fetchAdminData(supabaseAdmin)
+        const [base, ia] = await Promise.all([
+          fetchAdminData(supabaseAdmin),
+          fetchContextoIA(supabaseAdmin, null),
+        ])
+        farmData = { ...base, ia }
         cacheSet(cacheKey, farmData)
       }
       model = 'llama-3.3-70b-versatile'
@@ -282,15 +523,40 @@ Deno.serve(async (req) => {
       if (!farmData) {
         const { data: galponesData } = await supabaseAdmin.from('galpones').select('id').eq('encargado_id', user.id)
         const galponIds: string[] = (galponesData ?? []).map((g: any) => g.id)
-        farmData = galponIds.length > 0
-          ? await fetchEncargadoData(supabaseAdmin, galponIds)
-          : { fecha_hoy: new Date().toISOString().slice(0, 10), sin_galpones: true }
+        if (galponIds.length > 0) {
+          const [base, ia] = await Promise.all([
+            fetchEncargadoData(supabaseAdmin, galponIds),
+            fetchContextoIA(supabaseAdmin, galponIds),
+          ])
+          farmData = { ...base, ia }
+        } else {
+          farmData = { fecha_hoy: new Date().toISOString().slice(0, 10), sin_galpones: true }
+        }
         cacheSet(cacheKey, farmData)
       }
-      model = 'llama-3.1-8b-instant'
+      model = 'llama-3.3-70b-versatile'
     }
 
     const { messages } = await req.json()
+
+    const INSTRUCCIONES_IA = `
+MÓDULOS DE IA DISPONIBLES EN EL CONTEXTO (campo "ia"):
+- anomalias_recientes: hasta 10 anomalías (z-robusto sobre postura/consumo, cola Poisson sobre bajas,
+  reglas de error de registro, alertas ambientales). Cada una trae {galpon, fecha, variable, valor,
+  esperado, estadistico, severidad, estado, descripcion}.
+- diagnosticos_sbc: diagnósticos del Sistema Basado en Conocimiento por galpón, con hechos usados,
+  conclusión, certeza (0–1), recomendación y códigos de reglas disparadas (ej. "R02_calor").
+- prediccion_mortalidad: bajas esperadas próximos 7 días por galpón, tasa esperada por día e
+  intervalo 95 % (base EWMA sobre bajas últimos 14 días).
+
+REGLAS DE USO (OBLIGATORIAS):
+1. Al afirmar un diagnóstico, cita la regla ("R02_calor") y su certeza. Ejemplo: "R02_calor (CF 0.85)".
+2. Al afirmar una anomalía, cita el estadístico ("z=-4.1", "P(X≥40|λ=2.5)=3e-7"). No inventes números.
+3. Al dar una predicción de mortalidad, menciona la base ("EWMA sobre bajas últimos 14 días") y el
+   intervalo 95 %.
+4. Si no hay datos para responder, dilo explícitamente: "No hay datos suficientes en los registros."
+5. Añade al final de cualquier consejo clínico: "Este análisis no sustituye al criterio del veterinario."
+6. Si la pregunta es puramente operativa (producción, inventario, etc.), responde sin el disclaimer.`
 
     const systemPrompt = isAdmin
       ? `Eres el asistente analítico de AvicolaMC con acceso completo al sistema como administrador.
@@ -304,6 +570,8 @@ PUEDES ANALIZAR:
 - Tratamientos: activos e historial reciente con duraciones
 - Personal: administradores y encargados registrados en el sistema
 - Galpones: estructura completa de la granja
+- IA: anomalías detectadas, diagnósticos SBC y predicción de mortalidad (campo "ia")
+${INSTRUCCIONES_IA}
 
 FORMATO DE RESPUESTA:
 - Usa "- " para listar más de 2 datos
@@ -317,9 +585,10 @@ DATOS COMPLETOS DE LA GRANJA:
 ${JSON.stringify(farmData)}`
       : `Eres el asistente de AvicolaMC, sistema de gestión avícola.
 Responde SOLO en español usando los datos exactos del contexto. NUNCA inventes cifras.
+${INSTRUCCIONES_IA}
 
 FORMATO:
-- Máximo 130 palabras
+- Máximo 160 palabras
 - Usa "- " al inicio de línea para listar más de 2 datos
 - Usa **negrita** para resaltar números y valores clave
 - Si no hay datos disponibles para la consulta, dilo en una sola oración

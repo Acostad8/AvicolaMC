@@ -7,6 +7,7 @@ const TABLAS_POR_FECHA = {
   produccion: 'fecha',
   mortalidad: 'fecha',
   movimientos_insumos: 'fecha',
+  condiciones_ambientales: 'fecha',
 }
 
 function isoBound(daysAgo) {
@@ -93,6 +94,7 @@ export async function pullDatosTransaccionales() {
     pullTable('mortalidad', { retencionDias: RETENCION_DIAS }),
     pullTable('tratamientos'),
     pullTable('movimientos_insumos', { retencionDias: RETENCION_DIAS }),
+    pullTable('condiciones_ambientales', { retencionDias: RETENCION_DIAS }),
   ])
 }
 
@@ -111,11 +113,12 @@ export async function purgarRetencion() {
   const cutoff = isoDate(RETENCION_DIAS)
   await db.transaction(
     'rw',
-    [db.produccion, db.mortalidad, db.movimientos_insumos],
+    [db.produccion, db.mortalidad, db.movimientos_insumos, db.condiciones_ambientales],
     async () => {
       await db.produccion.where('fecha').below(cutoff).delete()
       await db.mortalidad.where('fecha').below(cutoff).delete()
       await db.movimientos_insumos.where('fecha').below(cutoff).delete()
+      await db.condiciones_ambientales.where('fecha').below(cutoff).delete()
     }
   )
 }

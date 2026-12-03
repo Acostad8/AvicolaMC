@@ -1,6 +1,6 @@
 import Dexie from 'dexie'
 
-export const DB_VERSION = 1
+export const DB_VERSION = 2
 export const DB_NAME = 'avicola-mc-offline'
 
 export const SYNC_TABLES = [
@@ -8,6 +8,7 @@ export const SYNC_TABLES = [
   'mortalidad',
   'tratamientos',
   'movimientos_insumos',
+  'condiciones_ambientales',
   'insumos',
   'galpones',
   'lotes',
@@ -38,6 +39,11 @@ class AvicolaDB extends Dexie {
       pending_ops:
         '++id, client_id, table, op, status, created_at, retries',
       sync_meta: 'table',
+    })
+
+    this.version(2).stores({
+      condiciones_ambientales:
+        'id, fecha, galpon_id, updated_at, deleted_at, client_id',
     })
   }
 }

@@ -2,7 +2,7 @@ import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import {
   LayoutDashboard, Building2, Layers, Egg, Skull, Syringe,
-  Package, Users, UserCog, BarChart3, Settings, LogOut, Bird, X, Truck, ShieldCheck, TrendingUp, Radio, Wheat, Smartphone,
+  Package, Users, UserCog, BarChart3, Settings, LogOut, Bird, X, Truck, ShieldCheck, TrendingUp, Radio, Wheat, Smartphone, CloudSun, AlertTriangle,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { prefetchGalponesList, prefetchGalponesSelect, prefetchInsumosList, prefetchLotesList } from '../../lib/prefetch'
@@ -21,6 +21,7 @@ const adminGroups = [
       { to: '/dashboard/lotes',        icon: Layers,    label: 'Lotes y Razas' },
       { to: '/dashboard/produccion',   icon: Egg,       label: 'Producción' },
       { to: '/dashboard/mortalidad',   icon: Skull,     label: 'Mortalidad' },
+      { to: '/dashboard/ambiente',     icon: CloudSun,  label: 'Ambiente' },
       { to: '/dashboard/tratamientos', icon: Syringe,   label: 'Tratamientos' },
     ],
   },
@@ -42,9 +43,10 @@ const adminGroups = [
   {
     label: 'Analítica',
     items: [
-      { to: '/dashboard/gemelo-digital', icon: Radio,      label: 'Gemelo Digital', badge: 'NEW' },
-      { to: '/dashboard/predicciones',   icon: TrendingUp, label: 'Predicción' },
-      { to: '/dashboard/reportes',       icon: BarChart3,  label: 'Reportes' },
+      { to: '/dashboard/gemelo-digital', icon: Radio,         label: 'Gemelo Digital', badge: 'NEW' },
+      { to: '/dashboard/anomalias',      icon: AlertTriangle, label: 'Anomalías' },
+      { to: '/dashboard/predicciones',   icon: TrendingUp,    label: 'Predicción' },
+      { to: '/dashboard/reportes',       icon: BarChart3,     label: 'Reportes' },
     ],
   },
   {
@@ -71,6 +73,7 @@ const encargadoGroups = [
       { to: '/dashboard/lotes',        icon: Layers,    label: 'Lotes' },
       { to: '/dashboard/produccion',   icon: Egg,       label: 'Producción' },
       { to: '/dashboard/mortalidad',   icon: Skull,     label: 'Mortalidad' },
+      { to: '/dashboard/ambiente',     icon: CloudSun,  label: 'Ambiente' },
       { to: '/dashboard/tratamientos', icon: Syringe,   label: 'Tratamientos' },
     ],
   },
@@ -84,9 +87,10 @@ const encargadoGroups = [
   {
     label: 'Analítica',
     items: [
-      { to: '/dashboard/gemelo-digital', icon: Radio,      label: 'Gemelo Digital', badge: 'NEW' },
-      { to: '/dashboard/predicciones',   icon: TrendingUp, label: 'Predicción' },
-      { to: '/dashboard/reportes',       icon: BarChart3,  label: 'Reportes' },
+      { to: '/dashboard/gemelo-digital', icon: Radio,         label: 'Gemelo Digital', badge: 'NEW' },
+      { to: '/dashboard/anomalias',      icon: AlertTriangle, label: 'Anomalías' },
+      { to: '/dashboard/predicciones',   icon: TrendingUp,    label: 'Predicción' },
+      { to: '/dashboard/reportes',       icon: BarChart3,     label: 'Reportes' },
     ],
   },
 ]
@@ -118,6 +122,14 @@ const PREFETCH_ROUTES = {
   },
   '/dashboard/alimentacion': {
     chunk: () => import('../../pages/private/alimentacion/Alimentacion'),
+  },
+  '/dashboard/ambiente': {
+    chunk: () => import('../../pages/private/ambiente/AmbienteList'),
+    data:  (a, id) => prefetchGalponesSelect(a, id),
+  },
+  '/dashboard/anomalias': {
+    chunk: () => import('../../pages/private/anomalias/Anomalias'),
+    data:  (a, id) => prefetchGalponesSelect(a, id),
   },
   '/dashboard/predicciones': {
     chunk: () => import('../../pages/private/predicciones/Predicciones'),
